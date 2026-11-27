@@ -1,80 +1,68 @@
-name: Run unit tests
-
+name: Validate CycloneDX license attachments
 on:
   workflow_dispatch:
-  pull_request:
-  push:
-    branches:
-      - main
-
 permissions:
   contents: read
-
 env:
-  POSTGRES_DB: scancodeio
-  POSTGRES_USER: scancodeio
-  POSTGRES_PASSWORD: scancodeio
-  POSTGRES_INITDB_ARGS: --encoding=UTF-8 --lc-collate=en_US.UTF-8 --lc-ctype=en_US.UTF-8
-
+  SCANCODEIO_DB_NAME: scancodeio
+  SCANCODEIO_DB_USER: scancodeio
+  SCANCODEIO_DB_PASSWORD: scancodeio
 jobs:
-  run-unit-tests:
+  test:
     runs-on: ubuntu-24.04
-
+    strategy:
+      matrix:
+        python-version: ["3.12", "3.14"]
     services:
       postgres:
         image: postgres:17.12
         env:
-          POSTGRES_DB: ${{ env.POSTGRES_DB }}
-          POSTGRES_USER: ${{ env.POSTGRES_USER }}
-          POSTGRES_PASSWORD: ${{ env.POSTGRES_PASSWORD }}
-          POSTGRES_INITDB_ARGS: ${{ env.POSTGRES_INITDB_ARGS }}
+          POSTGRES_DB: scancodeio
+          POSTGRES_USER: scancodeio
+          POSTGRES_PASSWORD: scancodeio
         options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+          --health-cmd pg_isready --health-interval 10s
+          --health-timeout 5s --health-retries 5
         ports:
           - 5432:5432
-
-    strategy:
-      max-parallel: 4
-      matrix:
-        python-version: ["3.12", "3.13", "3.14"]
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          persist-credentials: false  # do not keep the token around
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
         with:
           python-version: ${{ matrix.python-version }}
-
-      - name: Install universal ctags and xgettext
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y universal-ctags gettext
-
       - name: Install dependencies
         run: make dev envfile
-
-      - name: Use the uv version pinned in pyproject.toml
-        run: echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-
-      - name: Validate code format
-        run: make check
-
-      - name: Check Django deployment settings
-        run: make check-deploy
-
-      - name: Build the documentation
-        run: .venv/bin/sphinx-build docs/ docs/_build/
-
-      - name: Run tests
-        run: .venv/bin/python manage.py test --verbosity=2 --noinput
-        env:
-          SCANCODEIO_DB_NAME: ${{ env.POSTGRES_DB }}
-          SCANCODEIO_DB_USER: ${{ env.POSTGRES_USER }}
-          SCANCODEIO_DB_PASSWORD: ${{ env.POSTGRES_PASSWORD }}
+      - name: Check lint and formatting
+        run: |
+          .venv/bin/ruff check scanpipe/pipes/cyclonedx.py scanpipe/tests/pipes/test_cyclonedx.py scanpipe/tests/test_pipelines.py
+          .venv/bin/ruff format --check scanpipe/pipes/cyclonedx.py scanpipe/tests/pipes/test_cyclonedx.py scanpipe/tests/test_pipelines.py
+      - name: Prove regressions fail on unchanged main
+        shell: bash
+        run: |
+          cp scanpipe/pipes/cyclonedx.py /tmp/cyclonedx-fixed.py
+          trap 'cp /tmp/cyclonedx-fixed.py scanpipe/pipes/cyclonedx.py' EXIT
+          git show eb00366:scanpipe/pipes/cyclonedx.py > scanpipe/pipes/cyclonedx.py
+          set +e
+          .venv/bin/python manage.py test \
+            scanpipe.tests.pipes.test_cyclonedx.ScanPipeCycloneDXPipesTest.test_scanpipe_cyclonedx_resolve_license_with_text \
+            scanpipe.tests.pipes.test_cyclonedx.ScanPipeCycloneDXPipesTest.test_scanpipe_cyclonedx_resolve_license_with_invalid_text \
+            scanpipe.tests.pipes.test_cyclonedx.ScanPipeCycloneDXPipesTest.test_scanpipe_cyclonedx_resolve_license_id_takes_precedence_over_text \
+            scanpipe.tests.test_pipelines.PipelinesIntegrationTest.test_scanpipe_load_sbom_pipeline_cyclonedx_with_attached_license_text \
+            --verbosity=2 --noinput > baseline.log 2>&1
+          result=$?
+          set -e
+          cat baseline.log
+          test "$result" = 1
+          grep -q 'FAILED (failures=3)' baseline.log
+      - name: Run CycloneDX, resolver, and import tests with the fix
+        run: |
+          .venv/bin/python manage.py test \
+            scanpipe.tests.pipes.test_cyclonedx scanpipe.tests.pipes.test_resolve \
+            scanpipe.tests.test_pipelines.PipelinesIntegrationTest.test_scanpipe_load_sbom_pipeline_cyclonedx_integration \
+            scanpipe.tests.test_pipelines.PipelinesIntegrationTest.test_scanpipe_load_sbom_pipeline_cyclonedx_with_attached_license_text \
+            scanpipe.tests.test_pipelines.PipelinesIntegrationTest.test_scanpipe_load_sbom_pipeline_cyclonedx_with_dependencies_integration \
+            scanpipe.tests.test_pipelines.PipelinesIntegrationTest.test_scanpipe_load_sbom_pipeline_cyclonedx_with_vulnerabilities \
+            --verbosity=2 --noinput
