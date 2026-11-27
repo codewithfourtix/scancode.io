@@ -20,11 +20,14 @@
 # ScanCode.io is a free software code scanning tool from nexB Inc. and others.
 # Visit https://github.com/aboutcode-org/scancode.io for support and download.
 
+import base64
 import json
 from pathlib import Path
 
 from django.test import TestCase
 
+from cyclonedx.model import AttachedText
+from cyclonedx.model import Encoding
 from cyclonedx.model import Property
 from cyclonedx.model import license as cdx_license_model
 from cyclonedx.model.bom import Bom
@@ -115,6 +118,34 @@ class ScanPipeCycloneDXPipesTest(TestCase):
         result = cyclonedx.get_declared_licenses(self.component2.licenses)
         expected = "BSD-3-Clause"
         self.assertEqual(result, expected)
+
+    def test_scanpipe_cyclonedx_resolve_license_with_text(self):
+        license_text = "Custom license text with non-ASCII characters: café."
+        for encoding in (None, Encoding.BASE_64):
+            with self.subTest(encoding=encoding):
+                content = license_text
+                if encoding:
+                    content = base64.b64encode(content.encode("utf-8")).decode("ascii")
+                license = cdx_license_model.DisjunctiveLicense(
+                    name="Custom license",
+                    text=AttachedText(content=content, encoding=encoding),
+                )
+                self.assertEqual(license_text, cyclonedx.resolve_license(license))
+
+    def test_scanpipe_cyclonedx_resolve_license_with_invalid_text(self):
+        for content in ("invalid base64", "bGljZW5zZQ==!", "/w==", ""):
+            with self.subTest(content=content):
+                license = cdx_license_model.DisjunctiveLicense(
+                    name="Custom license",
+                    text=AttachedText(content=content, encoding=Encoding.BASE_64),
+                )
+                self.assertEqual("Custom license", cyclonedx.resolve_license(license))
+
+    def test_scanpipe_cyclonedx_resolve_license_id_takes_precedence_over_text(self):
+        license = cdx_license_model.DisjunctiveLicense(
+            id="MIT", text=AttachedText(content="Custom license text")
+        )
+        self.assertEqual("MIT", cyclonedx.resolve_license(license))
 
     def test_scanpipe_cyclonedx_get_checksums(self):
         result = cyclonedx.get_checksums(self.component1)

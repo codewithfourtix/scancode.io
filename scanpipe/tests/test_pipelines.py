@@ -2393,6 +2393,23 @@ class PipelinesIntegrationTest(TestCase):
             )
             self.assertEqual(expected["filename"], package.filename)
 
+    def test_scanpipe_load_sbom_pipeline_cyclonedx_with_attached_license_text(self):
+        project1 = make_project()
+        input_location = self.data / "cyclonedx" / "attached-license-text.cdx.json"
+        project1.copy_input_from(input_location)
+        run = project1.add_pipeline("load_sbom")
+
+        exitcode, out = run.make_pipeline_instance().execute()
+        self.assertEqual(0, exitcode, msg=out)
+
+        package = project1.discoveredpackages.get()
+        self.assertEqual("pkg:generic/attached-license@1.0", package.purl)
+        self.assertIn(
+            "Permission to use, copy, modify, and/or distribute this software",
+            package.extracted_license_statement,
+        )
+        self.assertEqual("isc", package.declared_license_expression)
+
     def test_scanpipe_load_sbom_pipeline_cyclonedx_with_dependencies_integration(self):
         pipeline_name = "load_sbom"
         project1 = make_project()

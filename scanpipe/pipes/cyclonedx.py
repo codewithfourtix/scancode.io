@@ -20,6 +20,7 @@
 # ScanCode.io is a free software code scanning tool from nexB Inc. and others.
 # Visit https://github.com/aboutcode-org/scancode.io for support and download.
 
+import base64
 import json
 from collections import defaultdict
 from contextlib import suppress
@@ -27,6 +28,7 @@ from pathlib import Path
 
 from django.core.validators import EMPTY_VALUES
 
+from cyclonedx.model import Encoding
 from cyclonedx.model import license as cdx_license_model
 from cyclonedx.model.bom import Bom
 from cyclonedx.schema import SchemaVersion
@@ -37,11 +39,26 @@ from defusedxml import ElementTree as SafeElementTree
 
 
 def resolve_license(license):
-    """Return license expression/id/name from license item."""
+    """Return the expression, ID, attached text, or name from a license item."""
     if isinstance(license, cdx_license_model.LicenseExpression):
         return license.value
     elif isinstance(license, cdx_license_model.License):
-        return license.id or license.name
+        if license.id:
+            return license.id
+
+        if text := license.text:
+            content = text.content
+            if text.encoding == Encoding.BASE_64:
+                try:
+                    content = base64.b64decode(
+                        "".join(content.split()), validate=True
+                    ).decode("utf-8")
+                except ValueError:
+                    return license.name
+            if content:
+                return content
+
+        return license.name
 
 
 def get_declared_licenses(licenses):
